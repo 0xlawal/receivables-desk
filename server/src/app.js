@@ -22,17 +22,25 @@ export function createApp() {
   const app = express();
   // Cross-origin frontend (e.g. Vercel SPA + Render API). CORS_ORIGIN accepts a
   // comma-separated list; unset falls back to same-origin only.
+  // Normalise: trim, drop a trailing slash (a pasted "https://app.vercel.app/"
+  // would otherwise never match the browser's Origin header), lowercase.
   const corsOrigins = (process.env.CORS_ORIGIN || '')
-    .split(',').map((s) => s.trim()).filter(Boolean);
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+    .filter(Boolean);
   if (corsOrigins.length) {
-    app.use(cors({
-      origin: (origin, cb) => {
-        if (!origin || corsOrigins.includes(origin)) return cb(null, true);
-        return cb(new Error('CORS: origin not allowed'));
-      },
-      credentials: true,
-    }));
-    // Browsers require preflight-friendly OPTIONS handling; cors() covers it.
+    // Reject a disallowed browser origin outright (403) rather than letting the
+    // request run and merely hiding the response — a blocked origin must not be
+    // able to mutate data. Requests with no Origin (curl, health checks, the
+    // same-origin SPA) are allowed through.
+    app.use((req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin && !corsOrigins.includes(origin.toLowerCase())) {
+        return res.status(403).json({ error: 'This origin is not allowed to call the API.' });
+      }
+      next();
+    });
+    app.use(cors({ origin: true, credentials: true }));
   }
   app.use(express.json());
   app.use(cookieParser());
@@ -82,6 +90,17 @@ export function createApp() {
   function publicUser(u) {
     return { id: u.id, name: u.name, email: u.email, role: u.role, org_id: u.org_id };
   }
+
+  // Unauthenticated liveness probe for the host's health check (Render etc.).
+  // Confirms the process is up and the database answers a query.
+  app.get('/api/health', (req, res) => {
+    try {
+      db.prepare('SELECT 1').get();
+      res.json({ ok: true, uptime_s: Math.round(process.uptime()) });
+    } catch (e) {
+      res.status(503).json({ ok: false, error: 'Database unavailable.' });
+    }
+  });
 
   // everything below requires a session
   app.use('/api', requireAuth);

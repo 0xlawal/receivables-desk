@@ -7,8 +7,10 @@
 The SQLite database needs a persistent disk, which serverless hosting (Vercel) cannot provide. So the API goes to Render and the SPA to Vercel; they talk cross-origin with credentialed cookies.
 
 **1. Backend → Render (Web Service)**
-- Repo root, build command: `cd web && npm ci && npm run build && cd ../server && npm ci`
-- Start command: `node server/src/index.js`
+- Root directory: `server` (the SPA is built on Vercel, so Render needs only the API)
+- Build command: `npm ci`
+- Start command: `npm start`
+- Health check path: `/api/health`
 - Environment:
   - `DATA_DIR=/data`
   - `CORS_ORIGIN=https://your-app.vercel.app` (comma-separated for multiple)
