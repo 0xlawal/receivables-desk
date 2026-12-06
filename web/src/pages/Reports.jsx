@@ -13,11 +13,14 @@ export function Reports({ user }) {
   }, { current: 0, overdue: 0, total: 0 }) || { current: 0, overdue: 0, total: 0 };
   const overdueTotal = aging.data?.rows?.reduce((s, r) => s + r.total_open - r.current, 0) || 0;
 
-  const maxBucket = Math.max(1, ...Object.values(aging.data?.rows || []).flatMap((r) => [r.current, r.b0, r.b1, r.b2, r.over_90]));
+  const bounds = aging.data?.buckets || [30, 60, 90];
+  const maxBucket = Math.max(1, ...Object.values(aging.data?.rows || []).flatMap((r) => [r.current, ...bounds.map((_, i) => r[`b${i}`]), r.over_90]));
+  const prevOf = (i) => (i === 0 ? 1 : bounds[i - 1] + 1);
+  const labelOf = (i) => (bounds[i] === bounds[bounds.length - 1] ? `${prevOf(i)}+ days overdue` : `${prevOf(i)}–${bounds[i]} days overdue`);
   const buckets = [
     ['current', 'Current', aging.data?.rows.reduce((s, r) => s + r.current, 0) || 0],
-    ...[0, 1, 2].slice(0, (aging.data?.buckets?.length ?? 3)).map((i) => [`b${i}`, `1–${[30, 60, 90][i]}d overdue`, aging.data?.rows.reduce((s, r) => s + r[`b${i}`], 0) || 0]),
-    ['over_90', 'Over 90d', aging.data?.rows.reduce((s, r) => s + r.over_90, 0) || 0],
+    ...bounds.map((_, i) => [`b${i}`, labelOf(i), aging.data?.rows.reduce((s, r) => s + r[`b${i}`], 0) || 0]),
+    ['over_90', `Over ${bounds[bounds.length - 1]}d`, aging.data?.rows.reduce((s, r) => s + r.over_90, 0) || 0],
   ];
 
   const trendMax = Math.max(1, ...(trend.data?.rows || []).map((r) => r.received_kobo));
@@ -64,8 +67,8 @@ export function Reports({ user }) {
               <thead>
                 <tr>
                   <th>Customer</th><th className="num">Current</th>
-                  {aging.data.buckets.map((b, i) => <th className="num" key={i}>{i === 0 ? `1–${b}` : `${[0, ...aging.data.buckets.slice(0, -1)][i] + 1}–${b}`}</th>)}
-                  <th className="num">Over</th><th className="num">Total open</th>
+                  {bounds.map((b, i) => <th className="num" key={i}>{`${prevOf(i)}–${b}`}</th>)}
+                  <th className="num">Over {bounds[bounds.length - 1]}</th><th className="num">Total open</th>
                 </tr>
               </thead>
               <tbody>
@@ -73,7 +76,7 @@ export function Reports({ user }) {
                   <tr key={i}>
                     <td>{r.customer_name} <span className="small muted">{r.customer_code}</span></td>
                     <td className="num"><Money kobo={r.current} /></td>
-                    {[0, 1, 2].slice(0, aging.data.buckets.length).map((bi) => <td className="num" key={bi}><Money kobo={r[`b${bi}`]} /></td>)}
+                    {bounds.map((_, bi) => <td className="num" key={bi}><Money kobo={r[`b${bi}`]} /></td>)}
                     <td className="num" style={{ color: r.over_90 > 0 ? 'var(--red)' : undefined }}><Money kobo={r.over_90} /></td>
                     <td className="num"><Money kobo={r.total_open} /></td>
                   </tr>
