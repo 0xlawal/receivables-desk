@@ -16,7 +16,16 @@ The SQLite database needs a persistent disk, which serverless hosting (Vercel) c
   - `CORS_ORIGIN=https://your-app.vercel.app` (comma-separated for multiple)
   - `SECURE_COOKIES=1` (Render terminates TLS; cookies then require HTTPS)
 - Attach a **Persistent Disk** mounted at `/data` (this is where the SQLite DB and uploads live).
-- Note: Render free tier sleeps; the disk keeps data but the first request after idle is slow.
+
+> **The disk is mandatory, and it requires a paid instance (Starter, ~$7/mo).**
+> Render does not offer persistent disks on the free tier. Without one, `DATA_DIR`
+> sits on ephemeral storage and **every deploy, restart or idle spin-down erases the
+> entire database** — customers, invoices, allocations, disputes and the audit log.
+> There is no degraded-but-safe mode: free tier means data loss, not slow data.
+> If you cannot pay, the alternative is porting the data layer to Postgres
+> (Neon/Supabase free tier) — a substantial change, not a config flag.
+
+- Note: on a paid instance the service stays warm; on free it sleeps after idle and the first request is slow.
 
 **2. Frontend → Vercel**
 - Import the repo, set **Root Directory: `web`**. `web/vercel.json` already handles the SPA rewrite and build.
