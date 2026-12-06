@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import cookieParser from 'cookie-parser';
+import cors from 'cors';
 import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,20 @@ const READ_ROLES = new Set(ROLES);
 
 export function createApp() {
   const app = express();
+  // Cross-origin frontend (e.g. Vercel SPA + Render API). CORS_ORIGIN accepts a
+  // comma-separated list; unset falls back to same-origin only.
+  const corsOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  if (corsOrigins.length) {
+    app.use(cors({
+      origin: (origin, cb) => {
+        if (!origin || corsOrigins.includes(origin)) return cb(null, true);
+        return cb(new Error('CORS: origin not allowed'));
+      },
+      credentials: true,
+    }));
+    // Browsers require preflight-friendly OPTIONS handling; cors() covers it.
+  }
   app.use(express.json());
   app.use(cookieParser());
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { downloadUrl } from '../api.js';
 import { useApi, Pill, Empty, ErrorBox } from '../components.jsx';
 import { api } from '../api.js';
 import { fmtDate } from '../format.js';
@@ -125,7 +126,7 @@ export function Imports({ user }) {
               <ul className="small" style={{ color: 'var(--red)' }}>
                 {preview.rejected_all.slice(0, 20).map((r, i) => <li key={i}>Line {r.line}: {r.error}</li>)}
               </ul>
-              <a className="btn small secondary" href={`/api/imports/${preview.batch.id}/errors.csv`}>Download full error report</a>
+              <a className="btn small secondary" href={downloadUrl(`/api/imports/${preview.batch.id}/errors.csv`)}>Download full error report</a>
             </>
           )}
 
@@ -160,7 +161,7 @@ export function Imports({ user }) {
                       <button className="btn small secondary" onClick={() => voidBatch(b.id)}>Undo</button>
                     )}
                     {b.status === 'committed' && (
-                      <a className="btn small secondary" style={{ marginLeft: 6 }} href={`/api/imports/${b.id}/errors.csv`}>Errors</a>
+                      <a className="btn small secondary" style={{ marginLeft: 6 }} href={downloadUrl(`/api/imports/${b.id}/errors.csv`)}>Errors</a>
                     )}
                   </td>
                 </tr>

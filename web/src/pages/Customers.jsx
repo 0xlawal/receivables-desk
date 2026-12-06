@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useApi, Money, Pill, Empty, ErrorBox } from '../components.jsx';
 import { api } from '../api.js';
+import { downloadUrl } from '../api.js';
 import { naira, fmtDate, daysLate } from '../format.js';
 
 export function Customers() {
@@ -108,7 +109,7 @@ export function CustomerDetail({ user }) {
             </table>
           )}
           <div style={{ marginTop: 10 }}>
-            <a className="btn small secondary" href={`/api/exports/customers/${c.id}/statement.csv`}>Download statement (CSV)</a>
+            <a className="btn small secondary" href={downloadUrl(`/api/exports/customers/${c.id}/statement.csv`)}>Download statement (CSV)</a>
           </div>
         </div>
 

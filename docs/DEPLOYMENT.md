@@ -1,5 +1,36 @@
 # Deployment guide
 
+## Two ways to deploy
+
+### Option A — split: frontend on Vercel, API on Render (recommended for this product)
+
+The SQLite database needs a persistent disk, which serverless hosting (Vercel) cannot provide. So the API goes to Render and the SPA to Vercel; they talk cross-origin with credentialed cookies.
+
+**1. Backend → Render (Web Service)**
+- Repo root, build command: `cd web && npm ci && npm run build && cd ../server && npm ci`
+- Start command: `node server/src/index.js`
+- Environment:
+  - `DATA_DIR=/data`
+  - `CORS_ORIGIN=https://your-app.vercel.app` (comma-separated for multiple)
+  - `SECURE_COOKIES=1` (Render terminates TLS; cookies then require HTTPS)
+- Attach a **Persistent Disk** mounted at `/data` (this is where the SQLite DB and uploads live).
+- Note: Render free tier sleeps; the disk keeps data but the first request after idle is slow.
+
+**2. Frontend → Vercel**
+- Import the repo, set **Root Directory: `web`**. `web/vercel.json` already handles the SPA rewrite and build.
+- Environment variable: `VITE_API_BASE=https://your-api.onrender.com` (no trailing slash). Without it the SPA assumes same-origin (Option B).
+- Every push to `main` redeploys automatically.
+
+**3. Cookies across origins**
+- The API sets `rd_session` with `SameSite=None` behaviour only when `SECURE_COOKIES=1` and the request is cross-site; both hosts must be HTTPS (Render and Vercel provide this by default).
+- Login from the Vercel origin sets the cookie for the Render origin; `credentials: 'include'` in `web/src/api.js` makes it ride along on every API call and CSV download.
+
+**Local dev with the split:** run the API on 8787 and the Vite dev server with `VITE_API_BASE=http://localhost:8787`.
+
+### Option B — single service (simplest)
+
+One Render Web Service serves both the API and the built SPA from `web/dist`. No CORS, no `VITE_API_BASE`, one URL. Steps below.
+
 ## Requirements
 - Node.js 20+ (LTS)
 - A server with persistent disk for the SQLite data directory

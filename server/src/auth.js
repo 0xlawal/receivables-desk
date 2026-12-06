@@ -61,10 +61,13 @@ export function requireReviewer(req, res, next) {
 }
 
 export function setSessionCookie(res, token) {
+  // Cross-origin deployments (Vercel SPA + Render API) need SameSite=None;
+  // same-origin keeps the stricter Lax. Secure is required for None.
+  const crossOrigin = !!(process.env.CORS_ORIGIN && process.env.CORS_ORIGIN.trim());
   res.cookie('rd_session', token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.SECURE_COOKIES === '1',
+    sameSite: crossOrigin ? 'none' : 'lax',
+    secure: crossOrigin ? true : process.env.SECURE_COOKIES === '1',
     maxAge: 12 * 3600 * 1000,
   });
 }

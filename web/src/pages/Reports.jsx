@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { downloadUrl } from '../api.js';
 import { useApi, Money, Pill, Empty, ErrorBox } from '../components.jsx';
 import { naira, fmtDate } from '../format.js';
 
@@ -87,8 +88,8 @@ export function Reports({ user }) {
         )}
         {canReview && (
           <div style={{ marginTop: 12 }}>
-            <a className="btn small secondary" href="/api/exports/aging.csv">Export aging CSV</a>{' '}
-            <a className="btn small secondary" href="/api/exports/allocations.csv">Export allocation journal CSV</a>
+            <a className="btn small secondary" href={downloadUrl("/api/exports/aging.csv")}>Export aging CSV</a>{' '}
+            <a className="btn small secondary" href={downloadUrl("/api/exports/allocations.csv")}>Export allocation journal CSV</a>
           </div>
         )}
       </div>

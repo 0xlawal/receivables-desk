@@ -1,3 +1,9 @@
+// When the SPA is served from a different origin than the API (e.g. Vercel
+// frontend + Render backend), set VITE_API_BASE at build time to the API's
+// origin, e.g. https://receivables-api.onrender.com
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+const CROSS_ORIGIN = API_BASE !== '';
+
 async function handle(res) {
   const text = await res.text();
   let json = null;
@@ -17,7 +23,7 @@ async function request(method, url, body, opts = {}) {
     headers['content-type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const res = await fetch(url, { method, headers, body: payload, credentials: 'same-origin' });
+  const res = await fetch(API_BASE + url, { method, headers, body: payload, credentials: CROSS_ORIGIN ? 'include' : 'same-origin' });
   return handle(res);
 }
 
@@ -29,5 +35,5 @@ export const api = {
 };
 
 export function downloadUrl(path) {
-  return path; // same-origin; browser sends cookie
+  return API_BASE + path; // credentials ride along when cross-origin
 }
