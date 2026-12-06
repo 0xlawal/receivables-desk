@@ -108,14 +108,21 @@ export function createApp() {
       `SELECT n.*, u.name AS author_name FROM notes n JOIN users u ON u.id = n.author_id
        WHERE n.org_id = ? AND n.customer_id = ? ORDER BY n.created_at DESC LIMIT 50`
     ).all(req.orgId, cust.id);
+    // Payments touching THIS customer: approved/reversed allocations against their invoices,
+    // plus credits whose payer matches the customer or a saved alias (unapplied money they sent).
     const payments = db.prepare(
       `SELECT t.id, t.txn_date, t.amount_kobo, t.payer_name, t.reference,
               (SELECT COALESCE(SUM(CASE a.status WHEN 'approved' THEN a.amount_kobo WHEN 'reversed' THEN -a.amount_kobo ELSE 0 END),0)
-               FROM allocations a WHERE a.bank_txn_id = t.id) AS applied_kobo
+               FROM allocations a JOIN invoices i ON i.id = a.invoice_id
+               WHERE a.bank_txn_id = t.id AND i.customer_id = ?) AS applied_kobo
        FROM bank_transactions t WHERE t.org_id = ? AND t.voided = 0
-         AND t.id IN (SELECT bank_txn_id FROM allocations WHERE org_id = ?)
+         AND (t.id IN (SELECT a.bank_txn_id FROM allocations a JOIN invoices i ON i.id = a.invoice_id
+                       WHERE a.org_id = ? AND i.customer_id = ?)
+              OR lower(t.payer_name) IN (SELECT lower(value) FROM json_each(?))
+              OR lower(t.payer_name) = lower(?))
        ORDER BY t.txn_date DESC LIMIT 100`
-    ).all(req.orgId, req.orgId);
+    ).all(cust.id, req.orgId, req.orgId, cust.id,
+      JSON.stringify((cust.payer_aliases || '').split(';').map((s) => s.trim()).filter(Boolean)), cust.name);
     res.json({ customer: cust, invoices, all_invoices: allInvoices, credit_notes: creditNotes, disputes, tasks, notes, payments });
   });
 
