@@ -4,9 +4,10 @@ import { api } from './api.js';
 import { naira } from './format.js';
 
 export function useApi(url, deps = []) {
-  const [state, setState] = useState({ data: null, loading: true, error: null });
+  const [state, setState] = useState({ data: null, loading: !!url, error: null });
   const alive = useRef(true);
   const load = useCallback(async () => {
+    if (!url) { setState({ data: null, loading: false, error: null }); return; }
     setState((s) => ({ ...s, loading: true }));
     try {
       const data = await api.get(url);
@@ -64,8 +65,22 @@ const NAV = [
 
 const READ_ONLY = new Set(['sales_readonly', 'auditor']);
 
+export function useTheme() {
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('rd-theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('rd-theme', theme);
+  }, [theme]);
+  return [theme, setTheme];
+}
+
 export function Shell({ user, org, children }) {
   const navigate = useNavigate();
+  const [theme, setTheme] = useTheme();
   const logout = async () => {
     await api.post('/api/auth/logout', {}).catch(() => {});
     navigate('/login');
@@ -88,6 +103,10 @@ export function Shell({ user, org, children }) {
         <div className="rail-foot">
           <div className="who">{user.name}</div>
           <div>{user.role.replace(/_/g, ' ')}</div>
+        <div className="theme-row" role="group" aria-label="Colour theme">
+          <button className={theme === 'light' ? 'on' : ''} aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Light</button>
+          <button className={theme === 'dark' ? 'on' : ''} aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Dark</button>
+        </div>
           <button onClick={logout}>Sign out</button>
         </div>
       </aside>

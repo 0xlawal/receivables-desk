@@ -70,7 +70,7 @@ export function Home() {
         ) : (
           <table className="grid">
             <thead>
-              <tr><th>Item</th><th>Detail</th><th>Type</th><th /></tr>
+              <tr><th>Item</th><th>Detail</th><th>Type</th><th>Action</th></tr>
             </thead>
             <tbody>
               {data.attention.map((a, i) => (
@@ -83,7 +83,7 @@ export function Home() {
                     {a.kind === 'task_overdue' && <Pill tone="red">task overdue</Pill>}
                     {a.kind === 'dispute_overdue' && <Pill tone="red">dispute overdue</Pill>}
                   </td>
-                  <td className="num small">→</td>
+                  <td className="num small"><a href={a.href}>Open</a></td>
                 </tr>
               ))}
             </tbody>

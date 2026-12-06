@@ -3,6 +3,15 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import './styles.css';
 import { api } from './api.js';
+
+// Apply saved theme before first paint to avoid a flash of the wrong theme.
+(() => {
+  const saved = localStorage.getItem('rd-theme');
+  const theme = saved === 'dark' || saved === 'light'
+    ? saved
+    : (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', theme);
+})();
 import { Shell } from './components.jsx';
 import { Login } from './pages/Auth.jsx';
 import { Home } from './pages/Home.jsx';

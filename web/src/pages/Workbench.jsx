@@ -16,9 +16,8 @@ export function Workbench({ user }) {
   const [selectedId, setSelectedId] = useState(params.get('credit') ? Number(params.get('credit')) : null);
 
   const credits = useApi(`/api/workbench/credits?state=${state}`);
-  const credit = selectedId
-    ? useApi(`/api/workbench/credits/${selectedId}/candidates`)
-    : { data: null, loading: false, error: null, reload: () => {} };
+  const creditApi = useApi(selectedId ? `/api/workbench/credits/${selectedId}/candidates` : null);
+  const credit = selectedId ? creditApi : { data: null, loading: false, error: null, reload: () => {} };
 
   const [rows, setRows] = useState([]); // {invoice_id, invoice_no, customer_name, open_kobo, amount, note}
   const [msg, setMsg] = useState(null);
@@ -120,7 +119,7 @@ export function Workbench({ user }) {
                 <tbody>
                   {credits.data.map((t) => (
                     <tr key={t.id} className={`clickable ${t.id === selectedId ? 'active' : ''}`}
-                      style={t.id === selectedId ? { background: '#eef3fa' } : undefined}
+                      style={t.id === selectedId ? { background: 'var(--row-active)' } : undefined}
                       onClick={() => { setSelectedId(t.id); setParams({ credit: String(t.id) }); }}>
                       <td>{fmtDate(t.txn_date)}</td>
                       <td>
@@ -168,7 +167,7 @@ export function Workbench({ user }) {
                   </Empty>
                 )}
                 {credit.data.candidates.map((c, i) => (
-                  <div key={i} style={{ borderBottom: '1px solid #f0ece4', padding: '8px 0' }}>
+                  <div key={i} style={{ borderBottom: '1px solid var(--cell-line)', padding: '8px 0' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <div>
                         <strong>{c.type === 'subset'
