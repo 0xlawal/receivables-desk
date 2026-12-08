@@ -1,19 +1,21 @@
-import { db } from './db.js';
+import { getDb } from './db.js';
 import { openInvoices, creditRemaining } from './ledger.js';
 import { normRef, payerMatchesCustomer, exactSubsets, similarity } from './util.js';
 
 // Deterministic, explainable candidate suggestions for one bank credit.
 // Never posts anything: the caller stores 'suggested' rows only after human review.
-export function suggestCandidates(orgId, txnId) {
-  const txn = db.prepare(
+export async function suggestCandidates(orgId, txnId) {
+  const db = await getDb();
+  const txn = await db.get(
     `SELECT t.*, a.name AS account_name FROM bank_transactions t
      JOIN bank_accounts a ON a.id = t.bank_account_id
-     WHERE t.id = ? AND t.org_id = ? AND t.voided = 0`
-  ).get(txnId, orgId);
+     WHERE t.id = ? AND t.org_id = ? AND t.voided = 0`,
+    [txnId, orgId]
+  );
   if (!txn) return null;
 
-  const remaining = creditRemaining(txnId);
-  const open = openInvoices(orgId).filter((i) => i.open_kobo > 0);
+  const remaining = await creditRemaining(txnId);
+  const open = (await openInvoices(orgId)).filter((i) => i.open_kobo > 0);
   const refNorm = normRef(txn.reference) + '|' + normRef(txn.narration);
   const candidates = [];
 

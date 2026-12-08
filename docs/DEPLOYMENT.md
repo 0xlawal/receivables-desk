@@ -2,70 +2,94 @@
 
 ## Two ways to deploy
 
-### Option A — split: frontend on Vercel, API on Render (recommended for this product)
+### Option A — free tier: Postgres (Supabase) + Render free web service + Vercel
 
-The SQLite database needs a persistent disk, which serverless hosting (Vercel) cannot provide. So the API goes to Render and the SPA to Vercel; they talk cross-origin with credentialed cookies.
+The data layer has two interchangeable backends. Set `DATABASE_URL` and the API uses
+Postgres; leave it unset and it uses SQLite. **On any host without a persistent disk,
+set `DATABASE_URL`** — otherwise the SQLite file sits on ephemeral storage and every
+deploy, restart or idle spin-down erases the database.
 
-**1. Backend → Render (Web Service)**
+**1. Database → Supabase (free)**
+- Create a project, then copy the connection string from Project Settings → Database.
+- Use the **Session pooler** URI (port `5432`) for a long-running Render service. The
+  transaction pooler (port `6543`) also works but needs `?pgbouncer=true`.
+- The schema is created automatically on first boot (`CREATE TABLE IF NOT EXISTS`).
+- Free tier pauses after about a week of inactivity; the first request afterwards is
+  slow, but no data is lost.
+
+**2. Backend → Render (Web Service, free instance)**
 - Root directory: `server` (the SPA is built on Vercel, so Render needs only the API)
 - Build command: `npm ci`
 - Start command: `npm start`
 - Health check path: `/api/health`
 - Environment:
-  - `DATA_DIR=/data`
+  - `DATABASE_URL=postgresql://…` (from Supabase)
   - `CORS_ORIGIN=https://your-app.vercel.app` (comma-separated for multiple)
   - `SECURE_COOKIES=1` (Render terminates TLS; cookies then require HTTPS)
-- Attach a **Persistent Disk** mounted at `/data` (this is where the SQLite DB and uploads live).
+  - `PGSSL=0` only if your Postgres does not use TLS — Supabase does, so leave it unset
+- No disk needed. Uploaded CSV files are kept in `DATA_DIR` (ephemeral on free) and are
+  only needed for re-download; every parsed row lives in Postgres.
 
-> **The disk is mandatory, and it requires a paid instance (Starter, ~$7/mo).**
-> Render does not offer persistent disks on the free tier. Without one, `DATA_DIR`
-> sits on ephemeral storage and **every deploy, restart or idle spin-down erases the
-> entire database** — customers, invoices, allocations, disputes and the audit log.
-> There is no degraded-but-safe mode: free tier means data loss, not slow data.
-> If you cannot pay, the alternative is porting the data layer to Postgres
-> (Neon/Supabase free tier) — a substantial change, not a config flag.
+> Free Render services sleep after ~15 minutes idle; the first request afterwards takes
+> ~30s to wake. Data is safe because it lives in Postgres, not on the instance.
 
-- Note: on a paid instance the service stays warm; on free it sleeps after idle and the first request is slow.
-
-**2. Frontend → Vercel**
+**3. Frontend → Vercel**
 - Import the repo, set **Root Directory: `web`**. `web/vercel.json` already handles the SPA rewrite and build.
 - Environment variable: `VITE_API_BASE=https://your-api.onrender.com` (no trailing slash). Without it the SPA assumes same-origin (Option B).
 - Every push to `main` redeploys automatically.
 
-**3. Cookies across origins**
+**4. Cookies across origins**
 - The API sets `rd_session` with `SameSite=None` behaviour only when `SECURE_COOKIES=1` and the request is cross-site; both hosts must be HTTPS (Render and Vercel provide this by default).
 - Login from the Vercel origin sets the cookie for the Render origin; `credentials: 'include'` in `web/src/api.js` makes it ride along on every API call and CSV download.
 
 **Local dev with the split:** run the API on 8787 and the Vite dev server with `VITE_API_BASE=http://localhost:8787`.
 
-### Option B — single service (simplest)
+### Option B — single service with SQLite (needs a persistent disk)
 
-One Render Web Service serves both the API and the built SPA from `web/dist`. No CORS, no `VITE_API_BASE`, one URL. Steps below.
+One service serves both the API and the built SPA from `web/dist`. No CORS, no
+`VITE_API_BASE`, one URL — but SQLite needs a real disk, so this only works on a VPS,
+a home server, or a paid Render instance with a disk mounted at `/data`.
 
 ## Requirements
 - Node.js 20+ (LTS)
-- A server with persistent disk for the SQLite data directory
+- Either a Postgres database (`DATABASE_URL`) or a server with a persistent disk for SQLite
 - A reverse proxy (nginx/Caddy) for TLS if exposing beyond localhost
 
 ## Build
 
 ```bash
-cd web && npm ci && npm run build   # produces web/dist served by the API
-cd ../server && npm ci && npm test  # verify before shipping
+cd web && npm ci && npm run build # produces web/dist served by the API
+cd ../server && npm ci && npm test # verify before shipping
 ```
 
 ## Run
 
 ```bash
+# Postgres backend
+DATABASE_URL=postgresql://user:pass@host:5432/db NODE_ENV=production node server/src/index.js
+
+# SQLite backend
 DATA_DIR=/var/lib/receivables-desk NODE_ENV=production node server/src/index.js
 ```
 
-- `DATA_DIR` — where the SQLite database and uploaded files live. Back this directory up; it is the only state.
+- `DATABASE_URL` — when set, all state lives in Postgres. When unset, the app uses SQLite.
+- `DATA_DIR` — where uploaded CSV files live (and the SQLite database, if used). Back this
+  directory up when running SQLite; with Postgres it holds only re-downloadable uploads.
+- `PGSSL=0` disables TLS to Postgres (default is TLS on, which Supabase requires).
+- `PG_POOL_MAX` caps the connection pool (default 5).
 - The server listens on `PORT` (default 8787) and serves the built SPA from `web/dist`.
 
 ## Backup
 
-The whole application state is one directory:
+**Postgres (Option A):** use Supabase's automated daily backups, or take your own:
+
+```bash
+pg_dump "$DATABASE_URL" --no-owner --format=custom -f receivables-$(date +%F).dump
+```
+
+Restore with `pg_restore --clean --no-owner -d "$DATABASE_URL" receivables-YYYY-MM-DD.dump`.
+
+**SQLite (Option B):** the whole application state is one directory.
 
 ```bash
 # nightly, while the app runs (SQLite WAL is crash-safe):
@@ -78,7 +102,7 @@ Keep at least 7 daily + 4 weekly copies off-server. Restore = point `DATA_DIR` a
 
 ```
 receivables.example.com {
-    reverse_proxy localhost:8787
+  reverse_proxy localhost:8787
 }
 ```
 
@@ -91,7 +115,7 @@ FROM node:20-alpine
 WORKDIR /app
 COPY server/package*.json server/
 RUN cd server && npm ci --omit=dev
-COPY server/server server
+COPY server/src server/src
 COPY web/dist web/dist
 ENV DATA_DIR=/data PORT=8787
 VOLUME /data
@@ -101,7 +125,8 @@ CMD ["node", "server/src/index.js"]
 
 ```bash
 docker build -t receivables-desk .
-docker run -d -p 8787:8787 -v receivables-data:/data receivables-desk
+docker run -d -p 8787:8787 -v receivables-data:/data \
+  -e DATABASE_URL=postgresql://user:pass@host:5432/db receivables-desk
 ```
 
 ## First-run checklist

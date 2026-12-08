@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db, audit, nowIso } from './db.js';
+import { getDb, audit, nowIso } from './db.js';
 
 export const ROLES = ['admin', 'finance_reviewer', 'finance_operator', 'sales_readonly', 'auditor'];
 const WRITE_ROLES = new Set(['admin', 'finance_reviewer', 'finance_operator']);
@@ -18,32 +18,39 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(candidate, Buffer.from(hash, 'hex'));
 }
 
-export function createSession(userId) {
+export async function createSession(userId) {
+  const db = await getDb();
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 12 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
-    .run(crypto.createHash('sha256').update(token).digest('hex'), userId, expires);
+  await db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)',
+    [crypto.createHash('sha256').update(token).digest('hex'), userId, expires]);
   return token;
 }
 
-export function userFromRequest(req) {
+export async function userFromRequest(req) {
   const token = (req.cookies || {})[ 'rd_session'];
   if (!token) return null;
-  const row = db.prepare(
+  const db = await getDb();
+  const row = await db.get(
     `SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND u.active = 1`
-  ).get(crypto.createHash('sha256').update(token).digest('hex'));
+     WHERE s.token_hash = ? AND u.active = 1`,
+    [crypto.createHash('sha256').update(token).digest('hex')]
+  );
   if (!row) return null;
   if (row.expires_at < nowIso()) return null;
   return row;
 }
 
-export function requireAuth(req, res, next) {
-  const user = userFromRequest(req);
-  if (!user) return res.status(401).json({ error: 'Sign in to continue.' });
-  req.user = user;
-  req.orgId = user.org_id;
-  next();
+export async function requireAuth(req, res, next) {
+  try {
+    const user = await userFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'Sign in to continue.' });
+    req.user = user;
+    req.orgId = user.org_id;
+    next();
+  } catch (e) {
+    next(e);
+  }
 }
 
 export function requireWrite(req, res, next) {

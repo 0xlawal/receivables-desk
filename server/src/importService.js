@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as XLSX from 'xlsx';
-import { db, audit } from './db.js';
+import { getDb, audit } from './db.js';
 import { toKobo, normHeader, parseDate, normName, normRef } from './util.js';
 
 export const KINDS = ['invoices', 'bank', 'customers', 'credit_notes'];
@@ -99,18 +99,19 @@ function get(row, mapping, field) {
 }
 
 // Validate + normalise rows for a batch. Returns { results: [{line, status, error?, data?}], counts }
-export function validateRows(kind, rows, mapping, orgId) {
+export async function validateRows(kind, rows, mapping, orgId) {
+  const db = await getDb();
   const results = [];
   const seen = new Set();
   // lookup includes inactive customers so a re-import after void updates the row in place
   const customers = Object.fromEntries(
-    db.prepare('SELECT * FROM customers WHERE org_id = ?').all(orgId).map((c) => [normName(c.code), c])
+    (await db.all('SELECT * FROM customers WHERE org_id = ?', [orgId])).map((c) => [normName(c.code), c])
   );
   const accounts = Object.fromEntries(
-    db.prepare('SELECT * FROM bank_accounts WHERE org_id = ?').all(orgId).map((a) => [normName(a.name), a])
+    (await db.all('SELECT * FROM bank_accounts WHERE org_id = ?', [orgId])).map((a) => [normName(a.name), a])
   );
   const branches = Object.fromEntries(
-    db.prepare('SELECT * FROM branches WHERE org_id = ?').all(orgId).map((b) => [normName(b.name), b])
+    (await db.all('SELECT * FROM branches WHERE org_id = ?', [orgId])).map((b) => [normName(b.name), b])
   );
 
   rows.forEach((row, i) => {
@@ -228,24 +229,26 @@ export function validateRows(kind, rows, mapping, orgId) {
 }
 
 // Cross-check duplicates against existing data (after in-file validation).
-export function existingDuplicateCheck(kind, results, orgId) {
+export async function existingDuplicateCheck(kind, results, orgId) {
+  const db = await getDb();
   for (const r of results) {
     if (r.status !== 'ok') continue;
     if (kind === 'invoices') {
-      const dup = db.prepare(
+      const dup = await db.get(
         `SELECT i.invoice_no FROM invoices i JOIN customers c ON c.id = i.customer_id
-         WHERE i.org_id = ? AND c.id = ? AND upper(replace(i.invoice_no,'-','')) = upper(replace(?,'-','')) AND i.voided = 0`
-      ).get(orgId, r.data.customer_id, r.data.invoice_no);
-      if (dup) { r.status = 'rejected'; r.error = `Invoice ${r.data.invoice_no} already exists for this customer (batch ${existingBatchOfInvoice(orgId, r.data.customer_id, r.data.invoice_no) || '?'}).`; }
+         WHERE i.org_id = ? AND c.id = ? AND upper(replace(i.invoice_no,'-','')) = upper(replace(?,'-','')) AND i.voided = 0`,
+        [orgId, r.data.customer_id, r.data.invoice_no]
+      );
+      if (dup) { r.status = 'rejected'; r.error = `Invoice ${r.data.invoice_no} already exists for this customer (batch ${(await existingBatchOfInvoice(orgId, r.data.customer_id, r.data.invoice_no)) || '?'}).`; }
     }
     if (kind === 'bank') {
-      const dup = db.prepare('SELECT id FROM bank_transactions WHERE org_id = ? AND bank_account_id = ? AND row_fp = ?')
-        .get(orgId, r.data.bank_account_id, r.data.row_fp);
+      const dup = await db.get('SELECT id FROM bank_transactions WHERE org_id = ? AND bank_account_id = ? AND row_fp = ?',
+        [orgId, r.data.bank_account_id, r.data.row_fp]);
       if (dup) { r.status = 'rejected'; r.error = 'This bank row already exists (same account, date, amount, payer, reference).'; }
     }
     if (kind === 'credit_notes') {
-      const dup = db.prepare('SELECT id FROM credit_notes WHERE org_id = ? AND customer_id = ? AND credit_note_no = ?')
-        .get(orgId, r.data.customer_id, r.data.credit_note_no);
+      const dup = await db.get('SELECT id FROM credit_notes WHERE org_id = ? AND customer_id = ? AND credit_note_no = ?',
+        [orgId, r.data.customer_id, r.data.credit_note_no]);
       if (dup) { r.status = 'rejected'; r.error = `Credit note ${r.data.credit_note_no} already exists.`; }
     }
   }
@@ -253,20 +256,24 @@ export function existingDuplicateCheck(kind, results, orgId) {
   return { total: results.length, accepted, rejected: results.length - accepted };
 }
 
-function existingBatchOfInvoice(orgId, customerId, invoiceNo) {
-  const row = db.prepare(
+async function existingBatchOfInvoice(orgId, customerId, invoiceNo) {
+  const db = await getDb();
+  const row = await db.get(
     `SELECT i.batch_id FROM invoices i JOIN customers c ON c.id = i.customer_id
-     WHERE i.org_id = ? AND c.id = ? AND upper(replace(i.invoice_no,'-','')) = upper(replace(?,'-',''))`
-  ).get(orgId, customerId, invoiceNo);
+     WHERE i.org_id = ? AND c.id = ? AND upper(replace(i.invoice_no,'-','')) = upper(replace(?,'-',''))`,
+    [orgId, customerId, invoiceNo]
+  );
   return row ? row.batch_id : null;
 }
 
-export function storeUpload(filePath, orgId, filename, kind, userId) {
+export async function storeUpload(filePath, orgId, filename, kind, userId) {
+  const db = await getDb();
   const buf = fs.readFileSync(filePath);
   const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-  const prior = db.prepare(
-    `SELECT id, status FROM import_batches WHERE org_id = ? AND sha256 = ? AND status != 'voided'`
-  ).get(orgId, sha256);
+  const prior = await db.get(
+    `SELECT id, status FROM import_batches WHERE org_id = ? AND sha256 = ? AND status != 'voided'`,
+    [orgId, sha256]
+  );
   if (prior) {
     return { error: `This exact file was already imported (batch #${prior.id}, status ${prior.status}). Re-importing would duplicate records.` };
   }
@@ -274,94 +281,102 @@ export function storeUpload(filePath, orgId, filename, kind, userId) {
   fs.mkdirSync(dir, { recursive: true });
   const stored = path.join(dir, `${sha256}${path.extname(filename).toLowerCase() || ''}`);
   if (!fs.existsSync(stored)) fs.copyFileSync(filePath, stored);
-  const info = db.prepare(
+  const info = await db.run(
     `INSERT INTO import_batches (org_id, kind, filename, sha256, status, file_path, uploaded_by)
-     VALUES (?, ?, ?, ?, 'pending', ?, ?)`
-  ).run(orgId, kind, filename, sha256, stored, userId);
-  return { batchId: info.lastInsertRowid, sha256, filePath: stored };
+     VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING id`,
+    [orgId, kind, filename, sha256, stored, userId]
+  );
+  return { batchId: info.id, sha256, filePath: stored };
 }
 
-export function commitBatch(batchId, orgId, userId) {
-  const batch = db.prepare('SELECT * FROM import_batches WHERE id = ? AND org_id = ?').get(batchId, orgId);
+export async function commitBatch(batchId, orgId, userId) {
+  const db = await getDb();
+  const batch = await db.get('SELECT * FROM import_batches WHERE id = ? AND org_id = ?', [batchId, orgId]);
   if (!batch) return { error: 'Batch not found.' };
   if (batch.status !== 'pending') return { error: `Batch is already ${batch.status}.` };
   const mapping = JSON.parse(batch.mapping_json || '{}');
   const { headers, rows } = parseFile(batch.file_path);
   if (!Object.keys(mapping).length) return { error: 'No column mapping saved for this batch.' };
-  let { results } = validateRows(batch.kind, rows, mapping, orgId);
-  const counts = existingDuplicateCheck(batch.kind, results, orgId);
+  let { results } = await validateRows(batch.kind, rows, mapping, orgId);
+  const counts = await existingDuplicateCheck(batch.kind, results, orgId);
 
-  const tx = db.transaction(() => {
+  await db.tx(async (t) => {
     for (const r of results) {
       if (r.status !== 'ok') continue;
       const d = r.data;
       if (batch.kind === 'invoices') {
-        db.prepare(
+        await t.run(
           `INSERT INTO invoices (org_id, batch_id, customer_id, invoice_no, invoice_date, due_date, total_kobo, branch_id, sales_owner, order_ref)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`
-        ).run(orgId, batchId, d.customer_id, d.invoice_no, d.invoice_date, d.due_date, d.total_kobo, d.branch_id, d.sales_owner, d.order_ref);
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          [orgId, batchId, d.customer_id, d.invoice_no, d.invoice_date, d.due_date, d.total_kobo, d.branch_id, d.sales_owner, d.order_ref]
+        );
       } else if (batch.kind === 'bank') {
-        db.prepare(
+        await t.run(
           `INSERT INTO bank_transactions (org_id, batch_id, bank_account_id, txn_date, value_date, amount_kobo, payer_name, narration, reference, row_fp)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`
-        ).run(orgId, batchId, d.bank_account_id, d.txn_date, d.value_date, d.amount_kobo, d.payer_name, d.narration, d.reference, d.row_fp);
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          [orgId, batchId, d.bank_account_id, d.txn_date, d.value_date, d.amount_kobo, d.payer_name, d.narration, d.reference, d.row_fp]
+        );
       } else if (batch.kind === 'customers') {
         // upsert on (org, code): re-importing a customer master updates in place and reactivates.
-        const byCode = db.prepare('SELECT id FROM customers WHERE org_id = ? AND code = ?').get(orgId, d.code);
+        const byCode = await t.get('SELECT id FROM customers WHERE org_id = ? AND code = ?', [orgId, d.code]);
         const existingId = d.existing || (byCode ? byCode.id : null);
         if (existingId) {
-          db.prepare(
+          await t.run(
             `UPDATE customers SET name=?, payer_aliases=?, terms_days=?, branch_id=COALESCE(?,branch_id), territory=?, sales_owner=?, credit_limit_kobo=?, active=1
-             WHERE id = ?`
-          ).run(d.name, d.payer_aliases, d.terms_days, d.branch_id, d.territory, d.sales_owner, d.credit_limit_kobo, existingId);
+             WHERE id = ?`,
+            [d.name, d.payer_aliases, d.terms_days, d.branch_id, d.territory, d.sales_owner, d.credit_limit_kobo, existingId]
+          );
         } else {
-          db.prepare(
+          await t.run(
             `INSERT INTO customers (org_id, code, name, payer_aliases, terms_days, branch_id, territory, sales_owner, credit_limit_kobo)
-             VALUES (?,?,?,?,?,?,?,?,?)`
-          ).run(orgId, d.code, d.name, d.payer_aliases, d.terms_days, d.branch_id, d.territory, d.sales_owner, d.credit_limit_kobo);
+             VALUES (?,?,?,?,?,?,?,?,?)`,
+            [orgId, d.code, d.name, d.payer_aliases, d.terms_days, d.branch_id, d.territory, d.sales_owner, d.credit_limit_kobo]
+          );
         }
       } else if (batch.kind === 'credit_notes') {
-        db.prepare(
+        await t.run(
           `INSERT INTO credit_notes (org_id, batch_id, customer_id, credit_note_no, note_date, amount_kobo, against_invoice_no, reason)
-           VALUES (?,?,?,?,?,?,?,?)`
-        ).run(orgId, batchId, d.customer_id, d.credit_note_no, d.note_date, d.amount_kobo, d.against_invoice_no, d.reason);
+           VALUES (?,?,?,?,?,?,?,?)`,
+          [orgId, batchId, d.customer_id, d.credit_note_no, d.note_date, d.amount_kobo, d.against_invoice_no, d.reason]
+        );
       }
     }
-    db.prepare(
+    await t.run(
       `UPDATE import_batches SET status='committed', committed_at=datetime('now'),
-       rows_total=?, rows_accepted=?, rows_rejected=? WHERE id = ?`
-    ).run(counts.total, counts.accepted, counts.rejected, batchId);
+       rows_total=?, rows_accepted=?, rows_rejected=? WHERE id = ?`,
+      [counts.total, counts.accepted, counts.rejected, batchId]
+    );
   });
-  tx();
-  audit(orgId, userId, 'import.committed', 'import_batch', batchId, { kind: batch.kind, filename: batch.filename, ...counts });
-  return { batch: db.prepare('SELECT * FROM import_batches WHERE id = ?').get(batchId), counts };
+  await audit(orgId, userId, 'import.committed', 'import_batch', batchId, { kind: batch.kind, filename: batch.filename, ...counts });
+  return { batch: await db.get('SELECT * FROM import_batches WHERE id = ?', [batchId]), counts };
 }
 
-export function voidBatch(batchId, orgId, userId) {
-  const batch = db.prepare('SELECT * FROM import_batches WHERE id = ? AND org_id = ?').get(batchId, orgId);
+export async function voidBatch(batchId, orgId, userId) {
+  const db = await getDb();
+  const batch = await db.get('SELECT * FROM import_batches WHERE id = ? AND org_id = ?', [batchId, orgId]);
   if (!batch) return { error: 'Batch not found.' };
   if (batch.status !== 'committed') return { error: 'Only a committed batch can be undone.' };
   if (batch.kind === 'bank') {
-    const approved = db.prepare(
+    const approved = await db.get(
       `SELECT COUNT(*) AS n FROM allocations a JOIN bank_transactions t ON t.id = a.bank_txn_id
        WHERE t.batch_id = ? AND a.status = 'approved'
-         AND a.id NOT IN (SELECT reversal_of FROM allocations WHERE reversal_of IS NOT NULL)`
-    ).get(batchId);
+         AND a.id NOT IN (SELECT reversal_of FROM allocations WHERE reversal_of IS NOT NULL)`,
+      [batchId]
+    );
     if (approved.n > 0) {
       return { error: `This batch has ${approved.n} approved allocation(s). Reverse those first — an import cannot be undone over posted approvals.` };
     }
   }
-  const tx = db.transaction(() => {
-    if (batch.kind === 'invoices') db.prepare(`UPDATE invoices SET voided = 1 WHERE batch_id = ? AND org_id = ?`).run(batchId, orgId);
+  await db.tx(async (t) => {
+    if (batch.kind === 'invoices') await t.run(`UPDATE invoices SET voided = 1 WHERE batch_id = ? AND org_id = ?`, [batchId, orgId]);
     if (batch.kind === 'bank') {
-      db.prepare('UPDATE allocations SET status = ? WHERE bank_txn_id IN (SELECT id FROM bank_transactions WHERE batch_id = ?) AND status = ? AND org_id = ?')
-        .run('rejected', batchId, 'suggested', orgId);
-      db.prepare('UPDATE bank_transactions SET voided = 1 WHERE batch_id = ? AND org_id = ?').run(batchId, orgId);
+      await t.run('UPDATE allocations SET status = ? WHERE bank_txn_id IN (SELECT id FROM bank_transactions WHERE batch_id = ?) AND status = ? AND org_id = ?',
+        ['rejected', batchId, 'suggested', orgId]);
+      await t.run('UPDATE bank_transactions SET voided = 1 WHERE batch_id = ? AND org_id = ?', [batchId, orgId]);
     }
-    if (batch.kind === 'credit_notes') db.prepare('UPDATE credit_notes SET voided = 1 WHERE batch_id = ? AND org_id = ?').run(batchId, orgId);
-    db.prepare(`UPDATE import_batches SET status='voided', voided_at=datetime('now'), voided_by=? WHERE id = ?`).run(userId, batchId);
+    if (batch.kind === 'credit_notes') await t.run('UPDATE credit_notes SET voided = 1 WHERE batch_id = ? AND org_id = ?', [batchId, orgId]);
+    await t.run(`UPDATE import_batches SET status='voided', voided_at=datetime('now'), voided_by=? WHERE id = ?`, [userId, batchId]);
   });
-  tx();
-  audit(orgId, userId, 'import.voided', 'import_batch', batchId, { kind: batch.kind, filename: batch.filename });
-  return { batch: db.prepare('SELECT * FROM import_batches WHERE id = ?').get(batchId) };
+  await audit(orgId, userId, 'import.voided', 'import_batch', batchId, { kind: batch.kind, filename: batch.filename });
+  return { batch: await db.get('SELECT * FROM import_batches WHERE id = ?', [batchId]) };
 }
